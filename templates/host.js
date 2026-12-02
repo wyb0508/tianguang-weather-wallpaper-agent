@@ -3,7 +3,7 @@ const fm=$.NSFileManager.defaultManager, prefs=$.NSUserDefaults.standardUserDefa
 const temp=ObjC.unwrap($.NSTemporaryDirectory())+'WeatherScene-'+ObjC.unwrap($.NSUUID.UUID.UUIDString);
 const qaResult=ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('TIANGUANG_QA_RESULT')) || '';
 const weatherFile=temp+'/forecast.json';
-let statusItem,menu,handler,manager,locDelegate,info,locInfo,views=[],screenKey='',gps=null,forecast=null,fetcher=null,nextFetch=0,locationText='等待系统定位',weatherText='等待天气',preview='live',lastCheck=0,locating=false,lastFix=0,fetchPoint=null;
+let statusItem,menu,handler,manager,locDelegate,info,locInfo,views=[],screenKey='',gps=null,forecast=null,fetcher=null,nextFetch=0,locationText='等待系统定位',weatherText='等待天气',selectedWeather='live',lastCheck=0,locating=false,lastFix=0,fetchPoint=null;
 function str(o){return o&&!o.isNil()?ObjC.unwrap(o):''}
 function get(k){return str(prefs.stringForKey(k))}
 function save(k,v){prefs.setObjectForKey($(v),k)}
@@ -35,23 +35,48 @@ function screens(){let ss=$.NSScreen.screens,items=[];for(let i=0;i<ss.count;i++
  for(let s of (qaResult?items.slice(0,1):items)){let f=s.frame,win=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(f,0,2,false);win.setFrameDisplay(f,true);win.releasedWhenClosed=false;win.level=Number($.CGWindowLevelForKey(2))+1;win.opaque=true;win.hasShadow=false;win.ignoresMouseEvents=true;win.collectionBehavior=1|16|64;
  let web=$.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0,0,f.size.width,f.size.height),$.WKWebViewConfiguration.alloc.init);web.autoresizingMask=18;win.contentView=web;
  let file=$.NSURL.fileURLWithPath(res+'/scene.html');let url=$.NSURL.URLWithStringRelativeToURL(qaResult?'#qa':'#desktop',file);web.loadFileURLAllowingReadAccessToURL(url,file.URLByDeletingLastPathComponent);if(qaResult)win.alphaValue=.015;win.orderFrontRegardless;views.push({win,web,ready:false})}}
-function sync(){for(let v of views){if(!v.ready&&!v.web.loading&&v.web.URL&&!v.web.URL.isNil()){if(forecast)send('forecast',forecast,v);send('preview',preview,v);v.ready=true}}}
-function item(title,action,tag){let m=$.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title,action?'act:':null,'');if(action){m.target=handler;m.representedObject=$(action);if(tag!==undefined)m.tag=tag}menu.addItem(m);return m}
+function sync(){for(let v of views){if(!v.ready&&!v.web.loading&&v.web.URL&&!v.web.URL.isNil()){if(forecast)send('forecast',forecast,v);send('weatherOverride',selectedWeather,v);v.ready=true}}}
+function newMenu(){
+ const result=$.NSMenu.alloc.init;
+ result.autoenablesItems=false;
+ return result
+}
+function item(title,action,tag){let m=$.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title,action?'act:':null,'');if(action){m.target=handler;m.representedObject=$(action);if(tag!==undefined)m.tag=tag}m.enabled=!!action;menu.addItem(m);return m}
 function act(m){let a=str(m.representedObject);
  if(a==='loc'){locate();nextFetch=0}
  else if(a==='geo'){task('/usr/bin/open',['x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices'])}
  else if(a==='quit')$.NSApp.terminate(null);
- else{preview=a;send('preview',a);}}
+ else if(weatherItems.has(a)){
+   selectedWeather=a;save('manualWeather',a);refreshWeatherMenu();send('weatherOverride',a)
+ }}
 ObjC.registerSubclass({name:'WeatherMenuTarget',methods:{'act:':{types:['void',['id']],implementation:act}}});
+const weatherChoices=['晴朗','多云','大风','小雨','大雨','小雪','中雪','大雪','暴雪'];
+const weatherItems=new Map();
+let weatherParent;
+function refreshWeatherMenu(){
+ weatherParent.title=selectedWeather==='live'?'手动天气 · 自动':'手动天气 · '+selectedWeather;
+ for(const [key,row] of weatherItems)row.state=key===selectedWeather?1:0;
+}
+function buildWeatherMenu(){
+ const previous=get('manualWeather');
+ selectedWeather=weatherChoices.includes(previous)?previous:'live';
+ const root=menu;
+ weatherParent=item('手动天气');menu=newMenu();weatherParent.submenu=menu;weatherParent.enabled=true;
+ weatherItems.set('live',item('跟随当地天气','live'));
+ menu.addItem($.NSMenuItem.separatorItem);
+ for(const key of weatherChoices)weatherItems.set(key,item(key,key));
+ menu=root;refreshWeatherMenu();
+}
 let initialized=false;
 function initialize(){
  if(initialized)return;
  if(qaResult){$.NSApp.setActivationPolicy(1);screens();initialized=true;return;}
  if(!fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(temp,true,$.NSDictionary.dictionary,null))throw Error('无法创建壁纸临时目录');
- $.NSApp.setActivationPolicy(1);handler=$.WeatherMenuTarget.alloc.init;menu=$.NSMenu.alloc.init;statusItem=$.NSStatusBar.systemStatusBar.statusItemWithLength(-1);statusItem.button.title='天气壁纸';statusItem.menu=menu;
+ $.NSApp.setActivationPolicy(1);handler=$.WeatherMenuTarget.alloc.init;menu=newMenu();statusItem=$.NSStatusBar.systemStatusBar.statusItemWithLength(-1);statusItem.button.title='天气壁纸';statusItem.menu=menu;
+ buildWeatherMenu();menu.addItem($.NSMenuItem.separatorItem);
  locInfo=item(locationText);info=item(weatherText);item('天气数据 · Open-Meteo');menu.addItem($.NSMenuItem.separatorItem);
  item('更新位置与天气','loc');item('系统定位权限…','geo');menu.addItem($.NSMenuItem.separatorItem);
- item('跟随当地天气','live');(()=>{let parent=item('天气特效预览'),root=menu;menu=$.NSMenu.alloc.init;parent.submenu=menu;['日出','日落','黄昏','晴朗','深夜','多云','大风','小雨','大雨','小雪','中雪','大雪','暴雪'].forEach(v=>item(v,v));menu=root})();menu.addItem($.NSMenuItem.separatorItem);item('退出动态壁纸','quit');
+ item('退出动态壁纸','quit');
  try{gps=JSON.parse(get('lastGPS'));if(gps)locationText='使用上次定位 · '+gps.map(x=>x.toFixed(2)).join('，')}catch(e){}try{let cache=JSON.parse(get('forecast'));if(gps&&Math.abs(cache.p[0]-gps[0])+Math.abs(cache.p[1]-gps[1])<.25)forecast=cache.data}catch(e){}
  locDelegate=$.WeatherLocationDelegate.alloc.init;manager=$.CLLocationManager.alloc.init;manager.delegate=locDelegate;manager.desiredAccuracy=3000;
  screens();locate();initialized=true;save('wallpaperSession',String($.NSProcessInfo.processInfo.processIdentifier))

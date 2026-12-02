@@ -1,0 +1,360 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>赛道天光 · 动态壁纸</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#162c3d;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+footer[hidden],body.native footer{display:none}
+.panel{display:flex;align-items:center;flex-wrap:wrap}.panel label,footer button{color:#f6f0e8;font:inherit;background:transparent;border:1px solid #ffffff48;border-radius:8px;padding:7px 10px;cursor:pointer}.panel label{margin-left:auto}
+footer{position:absolute;left:5vw;right:auto;max-width:90vw;bottom:4vh;padding:15px 20px;background:linear-gradient(110deg,#142e40eb,#233a48de);border:1px solid #fff3;border-radius:18px;box-shadow:0 8px 35px #08233033;backdrop-filter:blur(16px)}
+.panel{gap:14px}.panel select{color:#fff5e7;background:#284652;border:1px solid #ffffff48;border-radius:8px;padding:7px 10px;font:inherit;font-size:13px}.panel>label{font-size:12px;padding:7px 12px}.note{margin:0;font-size:11px;opacity:.8}
+.mixer{display:grid;grid-template-columns:repeat(4,minmax(75px,1fr));gap:22px;margin-top:14px;padding-top:12px;border-top:1px solid #ffffff29}.channel{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px;font-size:11px;color:#d7e5e9}.channel output{color:#fff0d7}.channel input{grid-column:span 2;width:100%;margin:3px 0;accent-color:#ebd2ab;cursor:pointer}
+@media(max-width:640px){footer{left:3vw;max-width:94vw;right:3vw;padding:10px 12px}.panel{gap:6px}.note{display:none}.mixer{gap:9px;margin-top:8px;padding-top:8px}}
+</style>
+<img id="track" src="track.png" hidden alt=""><img hidden alt="" id="plate-dawn" src="plates/dawn.jpg">
+<img hidden alt="" id="plate-day" src="plates/day.jpg">
+<img hidden alt="" id="plate-dust-night" src="plates/dust-night.jpg">
+<img hidden alt="" id="plate-dust" src="plates/dust.jpg">
+<img hidden alt="" id="plate-night" src="plates/night.jpg">
+<img hidden alt="" id="plate-overcast-night" src="plates/overcast-night.jpg">
+<img hidden alt="" id="plate-overcast" src="plates/overcast.jpg">
+<img hidden alt="" id="plate-rain-night" src="plates/rain-night.jpg">
+<img hidden alt="" id="plate-rain" src="plates/rain.jpg">
+<img hidden alt="" id="plate-winter-night" src="plates/winter-night.jpg">
+<img hidden alt="" id="plate-winter" src="plates/winter.jpg"><canvas id="scene"></canvas>
+<footer hidden aria-label="预览设置"><div class="panel" id="panel"><select id="preset" aria-label="天气预览场景"></select><button type="button" id="done">完成</button></div><div class="mixer" id="mixer"></div></footer>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), canvas=$('#scene'), c=canvas.getContext('2d',{alpha:false});
+let reportedFrame=false;
+const native=location.hash==='#desktop';document.body.classList.toggle('native',native);
+let W,H,photo=null,data=null,mode=native?'live':location.hash==='#evening'?'黄昏':'暴雪',started=performance.now(),clock=0,last=0,windTravel=0,liveStatus='';
+const channels=[
+ {key:'rain',title:'降雨',levels:['无雨','小雨','中雨','大雨','暴雨']},
+ {key:'snow',title:'降雪',levels:['无雪','小雪','中雪','大雪','暴雪']},
+ {key:'wind',title:'风力',levels:['无风','微风','和风','强风','疾风']},
+ {key:'cloud',title:'云量',levels:['晴空','少云','多云','云层较厚','阴天']}
+];
+const presets={
+ '风中雨夹雪':[2,2,3,4],'小雪':[0,1,0,2],'中雪':[0,2,1,3],'大雪':[0,3,1,4],'暴雪':[0,4,1,4],'风吹雪':[0,4,4,4],
+ '小雨':[1,0,0,2],'中雨':[2,0,1,3],'大雨':[3,0,1,4],'暴雨':[4,0,1,4],'狂风暴雨':[4,0,4,4],
+ '雨夹雪':[2,2,0,4],'大风':[0,0,4,1],'多云':[0,0,1,2],'晴朗':[0,0,0,0],
+ '黄昏':[0,0,0,0],'日出':[0,0,1,1],'日落':[0,0,1,1],'深夜':[0,0,0,0]
+};
+const mixLevels={rain:0,snow:0,wind:0,cloud:0}, controls={};
+let rainTravel=0,snowTravel=0,lightScene=mode;
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v)),mix=(a,b,t)=>a+(b-a)*t,smooth=v=>(v=clamp(v),v*v*(3-2*v));
+function tint(a,b,t){return a.map((v,i)=>Math.round(mix(v,b[i],t)))}
+const rgb=v=>'rgb('+v.join(',')+')',rgba=(v,a)=>'rgba('+v.join(',')+','+clamp(a)+')';
+let seed=31;function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
+function ridge(points,n,rough){
+ let out=[];for(let i=0;i<=n;i++){const u=i/n,p=u*(points.length-1),k=Math.min(points.length-2,Math.floor(p));out.push([u,mix(points[k],points[k+1],p-k)+(Math.sin(u*148)+.5*Math.sin(u*431)+.34*Math.sin(u*979))*rough])}return out
+}
+const ranges=[
+ ridge([.55,.47,.44,.50,.42,.47,.43,.35,.405,.32,.22,.30,.35,.31,.39,.44],550,.004),
+ ridge([.49,.44,.46,.53,.50,.54,.52,.48,.50,.44,.45,.39,.42,.34,.40,.38],400,.003),
+ ridge([.52,.49,.57,.58,.60,.56,.57,.55,.53,.56,.51,.48,.49,.44],390,.0025),
+ ridge([.52,.55,.59,.60,.615,.64,.64,.635,.62,.59,.58,.55,.54,.50],300,.0018)
+];
+const stars=Array.from({length:95},()=>[rnd(),rnd()*.47,rnd()]);
+const drops=Array.from({length:630},()=>[rnd(),rnd(),rnd()]);
+const flakes=Array.from({length:760},()=>[rnd(),rnd(),rnd()]);
+const wrap=x=>x-Math.floor(x);
+const trees=Array.from({length:320},()=>{let x=rnd(),y=ranges[3][Math.round(x*300)][1];return [x,y,.003+rnd()*.014]});
+const glints=Array.from({length:440},()=>[rnd(),.647+rnd()*.353,rnd()]);
+const facets=[];for(let k=0;k<52;k++){let i=12+Math.floor(rnd()*517),p=ranges[0][i];facets.push([p,ranges[0][Math.min(i+3+Math.floor(rnd()*13),550)],[p[0]-.02-rnd()*.05,p[1]+.045+rnd()*.10]])}
+const lowFog=Array.from({length:18},()=>[rnd(),rnd(),rnd()]);
+function landscapePath(arr,bottom){c.beginPath();c.moveTo(0,bottom);for(const [x,y] of arr)c.lineTo(x*W,y*H);c.lineTo(W,bottom);c.closePath();c.fill()}
+function gradient(y0,y1,colors){let g=c.createLinearGradient(0,y0,0,y1);colors.forEach(([p,v])=>g.addColorStop(p,v));return g}
+function glow(x,y,rx,ry,color,alpha){c.save();c.translate(x,y);c.scale(rx,ry);let g=c.createRadialGradient(0,0,0,0,0,1);g.addColorStop(0,rgba(color,alpha));g.addColorStop(1,rgba(color,0));c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore()}
+const track=$('#track');
+let photoRequest=0;
+function useBackground(image){
+ photoRequest++;photo=image;
+ document.body.classList.toggle('track',image===track);
+}
+function setPhoto(url){
+ const request=++photoRequest,img=new Image();
+ img.onload=()=>{if(request===photoRequest)useBackground(img)};
+ img.src=url;
+}
+useBackground(track);
+function choose(v){
+ mode=v;
+ if(v!=='自定义'){lightScene=v;started=performance.now()}
+ const preset=presets[v==='降雨'?'大雨':v==='飘雪'?'中雪':v];
+ if(preset)channels.forEach(({key},i)=>mixLevels[key]=preset[i]);
+ if(native)return;
+ $('#preset').value=v;
+ for(const {key,levels} of channels){
+   controls[key].input.value=mixLevels[key];
+   controls[key].out.textContent=levels[mixLevels[key]];
+ }
+
+}
+if(!native){
+ const settings=$('footer'),select=$('#preset');
+ function showSettings(open){settings.hidden=!open;if(open)select.focus()}
+ window.addEventListener('contextmenu',e=>{e.preventDefault();showSettings(settings.hidden)});
+ window.addEventListener('keydown',e=>{if(e.key==='Escape')showSettings(false);if(e.key===','&&!e.metaKey&&!e.ctrlKey)showSettings(settings.hidden)});
+ window.addEventListener('pointerdown',e=>{if(!settings.hidden&&!settings.contains(e.target))showSettings(false)});
+ $('#done').onclick=()=>showSettings(false);
+ for(const name of [...Object.keys(presets),'自定义']){
+   let opt=document.createElement('option');opt.value=name;opt.textContent=name;select.append(opt);
+ }
+ select.onchange=()=>choose(select.value);
+ for(const {key,title,levels} of channels){
+   let row=document.createElement('div'),name=document.createElement('span'),out=document.createElement('output'),input=document.createElement('input');
+   row.className='channel';name.textContent=title;input.type='range';input.min=0;input.max=4;input.step=1;input.setAttribute('aria-label',title);
+   input.oninput=()=>{mixLevels[key]=Number(input.value);choose('自定义')};
+   controls[key]={input,out};row.append(name,out,input);$('#mixer').append(row);
+ }
+ let label=document.createElement('label');label.textContent='换一张图片';let input=document.createElement('input');input.type='file';input.accept='image/*';input.hidden=true;input.onchange=()=>{if(input.files[0]){let r=new FileReader();r.onload=()=>setPhoto(r.result);r.readAsDataURL(input.files[0])}};label.append(input);$('#panel').append(label);choose(mode)}
+const solarFade=8*60,eveningLength=30*60;
+function solarPeriod(now,rise,set){
+ const dawnStart=rise-solarFade/2,sunsetStart=set-solarFade/2;
+ const eveningStart=sunsetStart+solarFade,nightStart=eveningStart+eveningLength;
+ if(now<dawnStart||now>=nightStart)return {phase:'深夜',d:0};
+ if(now<dawnStart+solarFade)return {phase:'日出',d:smooth((now-dawnStart)/solarFade)};
+ if(now<sunsetStart)return {phase:'白天',d:1};
+ if(now<eveningStart)return {phase:'日落',d:mix(1,.5,smooth((now-sunsetStart)/solarFade))};
+ const elapsed=now-eveningStart,hold=eveningLength-solarFade;
+ const d=elapsed<hold?mix(.5,.43,smooth(elapsed/hold)):.43*(1-smooth((elapsed-hold)/solarFade));
+ return {phase:'黄昏',d};
+}
+function previewLight(name,age){
+ // Preview uses the same clock as the desktop. Sunset flows directly into the evening interval.
+ const rise=3600,set=12*3600;
+ if(name==='日出')return solarPeriod(rise-solarFade/2+30*age,rise,set).d;
+ if(name==='日落')return solarPeriod(set-solarFade/2+30*age,rise,set).d;
+ if(name==='黄昏')return solarPeriod(set+solarFade/2+60*age,rise,set).d;
+ return name==='深夜'?0:1;
+}
+let manualWeather=null;
+function wallLight(now){
+ const daily=data?.daily;
+ if(daily?.time?.length){
+   let j=daily.time.findIndex((t,k)=>now>=t && now<(daily.time[k+1]??t+86400));
+   if(j>=0){
+     let rise=daily.sunrise[j],set=daily.sunset[j];
+     if(j>0 && now<rise-solarFade/2 && now<daily.sunset[j-1]+solarFade/2+eveningLength){
+       rise=daily.sunrise[j-1];set=daily.sunset[j-1];
+     }
+     if(rise && set>rise)return {d:solarPeriod(now,rise,set).d,solar:clamp((now-rise)/(set-rise))};
+   }
+ }
+ // Until a dated local forecast is available, use the system's local day.
+ const morning=new Date(now*1000),evening=new Date(now*1000);
+ morning.setHours(6,0,0,0);evening.setHours(18,0,0,0);
+ const rise=morning.getTime()/1000,set=evening.getTime()/1000;
+ return {d:solarPeriod(now,rise,set).d,solar:clamp((now-rise)/(set-rise))};
+}
+function values(now){
+ const age=(performance.now()-started)/1000;
+ if(mode!=='live'){
+ const d=previewLight(lightScene,age);
+ return {d,cloud:mixLevels.cloud/4,rain:[0,.12,.34,.66,1][mixLevels.rain],snow:[0,.105,.32,.63,1][mixLevels.snow],wind:mixLevels.wind/4,gust:Math.min(1,mixLevels.wind*.32),dir:1,fog:0,solar:lightScene==='日出'?.16:lightScene==='日落'||lightScene==='黄昏'?.84:.54}}
+ const light=wallLight(now);
+ if(manualWeather){
+   const [rain,snow,wind,cloud]=presets[manualWeather];
+   return {...light,rain:[0,.12,.34,.66,1][rain],snow:[0,.105,.32,.63,1][snow],
+           wind:wind/4,gust:Math.min(1,wind*.32),cloud:cloud/4,dir:1,fog:0};
+ }
+ const empty={...light,cloud:0,rain:0,snow:0,wind:0,gust:0,dir:1,fog:0};
+ if(!data?.hourly?.time?.length)return empty;
+ let h=data.hourly, i=h.time.findIndex(t=>t>now)-1;if(now<h.time[0]||now>=h.time.at(-1)+3600)return empty;if(i<0)i=h.time.length-1;
+ let cur=data.current, current=cur&&now>=cur.time-120&&now-cur.time<1800;
+ const field=k=>current?cur[k]:h[k]?.[i];
+ const code=field('weather_code'),rate=current?3600/(cur.interval>0?cur.interval:900):1;
+ const rainCodes={51:.06,53:.12,55:.22,56:.1,57:.25,61:.14,63:.36,65:.72,66:.18,67:.68,80:.17,81:.42,82:.85,95:.55,96:.6,99:.85};
+ const snowCodes={71:.12,73:.36,75:.73,77:.09,85:.16,86:.72};
+ const rainMM=(field('rain')||0)+(field('showers')||0),snowCM=field('snowfall')||0;
+ const rainBase=rainCodes[code]||0,snowBase=snowCodes[code]||0;
+ // Older caches contain only total precipitation and a condition code.
+ const total=field('precipitation')||0;
+ const liquid=(field('rain')==null&&field('showers')==null&&rainBase)?total:rainMM;
+ const solid=(field('snowfall')==null&&snowBase)?total*.7:snowCM;
+ const rain=clamp(Math.max(rainBase,Math.log1p(liquid*rate)/Math.log(17)));
+ const snow=clamp(Math.max(snowBase,Math.log1p(solid*rate)/Math.log(4)));
+ const wind=clamp((field('wind_speed_10m')||0)/60), gust=clamp((field('wind_gusts_10m')||0)/60);
+ return {...light,cloud:clamp((field('cloud_cover')||0)/100),rain,snow,wind,gust:Math.max(wind,gust),dir:-Math.sin((field('wind_direction_10m')||0)*Math.PI/180),fog:[45,48].includes(code)?.75:0}
+}
+const plateNames=['day','dawn','night','overcast','rain','dust','winter','overcast-night','rain-night','dust-night','winter-night'];
+const plates=Object.fromEntries(plateNames.map(name=>[name,$('#plate-'+name)]));
+plates.sunset=track;
+let groundSnow=null,weatherMode=null,plateKey='';
+const photoCache=document.createElement('canvas');
+const plateCtx=photoCache.getContext('2d',{alpha:false});
+function previousSnow(){
+ if(!data?.hourly?.snowfall)return 0;
+ const h=data.hourly,now=Date.now()/1000;let cm=0;
+ for(let i=0;i<h.time.length;i++){
+   const hours=(now-h.time[i])/3600;
+   if(hours>=0&&hours<6)cm+=(h.snowfall[i]||0)*Math.exp(-hours/2);
+ }
+ return clamp(cm/2.5);
+}
+function updateCover(snow,rain,dt){
+ const live=mode==='live' && manualWeather===null;
+ if(groundSnow===null||weatherMode!==live){
+   groundSnow=live?Math.max(previousSnow(),snow*.28):snow*.6;
+   weatherMode=live;
+ }
+ const settling=snow>groundSnow;
+ const seconds=live?(settling?240:1800/(1+3*rain)):(settling?3.4:7/(1+rain));
+ groundSnow=mix(groundSnow,snow,1-Math.exp(-dt/seconds));
+}
+function trackExposure(d,solar,cloud,rain,snow){
+ const twilight=solar<.5?'dawn':'sunset';
+ const weights={};
+ if(d<.5){weights.night=1-smooth(2*d);weights[twilight]=1-weights.night}
+ else{weights.day=smooth(2*d-1);weights[twilight]=1-weights.day}
+ function weatherLayer(name,amount){
+   if(amount<=0)return;
+   for(const key in weights)weights[key]*=1-amount;
+   const day=smooth(d);
+   weights[name]=(weights[name]||0)+day*amount;
+   weights[name+'-night']=(weights[name+'-night']||0)+(1-day)*amount;
+ }
+ weatherLayer('overcast',smooth((cloud-.13)/.87));
+ weatherLayer('rain',Math.pow(rain,.62));
+ const cover=clamp(groundSnow);
+ weatherLayer('dust',smooth(cover/.20));
+ weatherLayer('winter',smooth((cover-.10)/.89));
+ const pairs=Object.entries(weights).filter(([name,w])=>w>.0009&&plates[name].naturalWidth>0);
+ const key=pairs.map(([name,w])=>name+Math.round(w*512)).join('|');
+ const pw=track.naturalWidth,ph=track.naturalHeight;
+ if(!pw)return;
+ if(!pairs.length){pairs.push(['sunset',1])}
+ if(plateKey!==key||!photoCache.width||photoCache.width!==pw){
+   if(photoCache.width!==pw){photoCache.width=pw;photoCache.height=ph}
+   let sum=0;
+   for(const [name,weight] of pairs){
+     sum+=weight;plateCtx.globalAlpha=weight/sum;plateCtx.drawImage(plates[name],0,0,pw,ph);
+   }
+   plateCtx.globalAlpha=1;plateKey=key;
+ }
+ const scale=Math.max(W/pw,H/ph);
+ const x=(W-pw*scale)/2,y=(H-ph*scale)/2;
+ c.drawImage(photoCache,x,y,pw*scale,ph*scale);
+ if(solar>.5 && d>0 && d<1){
+   c.save();c.globalAlpha=(1-cloud)*(1-rain)*(1-snow)*4*d*(1-d);
+   eveningLight(c,x,y,pw*scale,ph*scale,clock);c.restore();
+ }
+}
+function eveningLight(c,x,y,w,h,t){
+ const alpha=.036+.011*Math.sin(t*.16)+.007*Math.sin(t*.37);
+ c.save();c.globalCompositeOperation='screen';
+ for(const [px,py,rx,ry,strength] of [[.805,.317,.13,.12,1],[.774,.78,.19,.038,.7]]){
+   c.save();c.translate(x+w*px,y+h*py);c.scale(w*rx,h*ry);
+   const g=c.createRadialGradient(0,0,0,0,0,1);
+   g.addColorStop(0,'rgba(254,181,90,'+alpha*strength+')');
+   g.addColorStop(1,'rgba(254,160,74,0)');c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore();
+ }
+ c.restore();
+}
+function snowSprite(radius,soft){
+ const sprite=document.createElement('canvas');sprite.width=sprite.height=32;
+ const brush=sprite.getContext('2d'),g=brush.createRadialGradient(15,14,0,16,16,radius);
+ g.addColorStop(0,'rgba(249,252,255,.92)');g.addColorStop(soft?.24:.48,'rgba(231,239,246,.73)');
+ g.addColorStop(.78,'rgba(228,238,245,.20)');g.addColorStop(1,'rgba(230,240,250,0)');
+ brush.fillStyle=g;brush.fillRect(0,0,32,32);return sprite;
+}
+const snowSprites=[snowSprite(13,false),snowSprite(15,true)];
+
+let state=null;
+function render(t){requestAnimationFrame(render);if(last&&t-last<48)return;let dt=Math.min((t-last)/1000,.25);last=t;clock+=dt;
+ let v=values(Date.now()/1000);if(!state)state={...v};for(let k of Object.keys(v))state[k]=mix(state[k],v[k],k==='d'||k==='solar'?1:1-Math.exp(-dt/(native?20:1.1)));
+ let {d,cloud,rain,snow,wind,dir,fog,solar}=state, dusk=4*d*(1-d),dark=clamp(cloud*.68+rain*.22);const gustPulse=(1+Math.sin(clock*.97)*Math.cos(clock*.37))/2;
+ wind=mix(wind,state.gust,gustPulse*gustPulse);
+ const drift=.31*wind*dir;
+ windTravel+=dt*drift;rainTravel+=dt*(.44+.51*rain);snowTravel+=dt*(.05+.079*snow);
+ let top=tint(tint([10,22,47],[82,157,188],d),[69,86,103],dark),horizon=tint(tint([44,61,88],[228,226,199],d),[249,167,119],dusk*(1-dark)),water=tint(tint([13,34,46],[63,125,135],d),[63,86,100],dark);
+ c.fillStyle=gradient(0,H*.65,[[0,rgb(top)],[.7,rgb(tint(top,horizon,.66))],[1,rgb(horizon)]]);c.fillRect(0,0,W,H);
+ const sx=W*(.52+.4*solar),sy=H*(.46-.26*d);
+ if(!photo){for(const [x,y,z] of stars){c.fillStyle=rgba([236,244,248],(1-d)*(1-cloud)*(.42+.52*z));c.fillRect(x*W,y*H,1+z,1+z)}
+ glow(sx,sy,W*.24,H*.32,[255,218,156],(.28+.32*dusk)*(1-dark));c.fillStyle=rgba([255,239,202],(.78-.55*cloud)*d);c.beginPath();c.arc(sx,sy,H*.027,0,Math.PI*2);c.fill();
+ }else if(photo===track){updateCover(snow,rain,dt);trackExposure(d,solar,cloud,rain,snow)
+ }else if(photo.naturalWidth>0){
+   const scale=Math.max(W/photo.naturalWidth,H/photo.naturalHeight);
+   const w=photo.naturalWidth*scale,h=photo.naturalHeight*scale,x=(W-w)/2,y=(H-h)/2;
+   c.drawImage(photo,x,y,w,h);
+   const usingTrack=photo===track;
+   const lightX=usingTrack?x+w*.81:sx,lightY=usingTrack?y+h*.30:sy;
+   c.fillStyle=rgba([9,20,43],.68*(1-d)+dark*.26);c.fillRect(0,0,W,H);
+   glow(lightX,lightY,W*.5,H*.48,[255,162,90],dusk*.40*(1-dark));
+   glow(lightX,lightY,W*.32,H*.36,[255,232,170],.06*d*(1-cloud));
+ }
+ if(photo!==track)for(const [x,y,z] of lowFog){let xx=(wrap((x+windTravel*.23)/1.5)*1.5-.25)*W;glow(xx,(.09+.27*y)*H,(.15+.1*z)*W,(.025+.04*z)*H,tint([128,140,159],[241,239,223],d),cloud*(.19+.3*z))}
+ if(!photo){
+ let fills=[[123,151,160],[95,133,141],[69,111,117],[43,87,94]].map((v,i)=>tint([30-i*3,46-i*3,64-i*3],v,d*(1-dark*.45)));
+ for(let k=0;k<4;k++){c.fillStyle=rgb(fills[k]);landscapePath(ranges[k],H*.65);if(k===0){c.save();c.clip();for(let tri of facets){c.fillStyle=rgba([222,230,217],.08+.18*d);c.beginPath();tri.forEach(([x,y],j)=>j?c.lineTo(x*W,y*H):c.moveTo(x*W,y*H));c.fill()}c.restore()}}
+ c.fillStyle=rgb(fills[3]);for(let [x,y,z] of trees){c.beginPath();c.moveTo(x*W,(y-z)*H);c.lineTo(x*W-z*H*.26,y*H+1);c.lineTo(x*W+z*H*.26,y*H+1);c.fill()}
+ c.fillStyle=gradient(H*.645,H,[[0,rgb(tint(horizon,water,.38))],[.3,rgb(tint(water,horizon,.23))],[1,rgb(water)]]);c.fillRect(0,H*.645,W,H);
+ c.save();c.translate(0,H*1.29);c.scale(1,-1);for(let k=0;k<4;k++){c.fillStyle=rgba(fills[k],.21+k*.035);landscapePath(ranges[k],H*.645)}c.restore();
+ for(let [x,y,z] of glints){let xx=(x+.006*Math.sin(clock*(.2+wind)+y*100))*W;let n=(y-.645)*3;c.fillStyle=rgba([229,227,199],(.06+.18*z)*(.3+.7*d));c.fillRect(xx,y*H,(.001+.015*z*n)*W,Math.max(.45,H*.0009))}
+ }
+ if(fog>.01)glow(W*.49,H*.57,W*.72,H*.26,[198,206,203],fog*.65);
+ // Separate particle fields keep raindrops fast while snow drifts through the same air.
+ const veil=clamp(snow*(.14+.3*snow+.23*wind)+.14*rain*rain);
+ if(veil>.005){
+   c.fillStyle=rgba(tint([110,131,146],[214,226,230],d),veil*(photo===track?.16:.6));c.fillRect(0,0,W,H);
+   for(let i=0;i<6;i++){
+     const [x,y,z]=lowFog[i];
+     glow(wrap(x+windTravel*.42)*W,(.33+y*.6)*H,W*(.21+z*.12),H*.091,[205,218,226],veil*(photo===track?.10:.22+z*.18));
+   }
+ }
+ const density=clamp(W*H/1050000,.35,1.45);
+
+ const nr=Math.min(drops.length,Math.round(420*rain*density));
+ if(nr){
+   for(let layer=0;layer<3;layer++){
+   c.strokeStyle=rgba([205,223,234],(.16+layer*.095)*(.68+rain*.48));c.lineWidth=.45+layer*.45;c.beginPath();
+   for(let i=layer;i<nr;i+=3){
+     const [x,y,z]=drops[i],depth=.55+.75*z;
+     const px=wrap(x+windTravel*depth)*W,py=(wrap(y+rainTravel*depth)*1.08-.04)*H;
+     const len=depth*(.004+.012*rain)*(1+layer*.37)*H;
+     c.moveTo(px,py);c.lineTo(px+len*drift*W/(H*(.44+.51*rain)),py+len);
+   }
+   c.stroke();}
+   if(!photo){
+     c.strokeStyle=rgba([203,224,229],.20+.1*rain);c.lineWidth=.6;c.beginPath();
+     for(let i=0;i<Math.ceil(nr*.09);i++){
+       const [x,y,z]=glints[i],p=wrap(clock*(.6+z)+x*11),r=1+p*(3+8*(y-.64));
+       c.moveTo(x*W+r,y*H);c.ellipse(x*W,y*H,r,r*.23,0,0,Math.PI*2);
+     }
+     c.stroke();
+   }
+ }
+ const ns=Math.min(flakes.length,Math.round(660*snow*density));
+ if(ns){
+   for(let i=0;i<ns;i++){
+     const [x,y,z]=flakes[i],depth=.30+z*z*1.24;
+     const sway=Math.sin(clock*(.52+.63*z)+y*31)*(.003+.012*wind);
+     const px=wrap(x+windTravel*depth+sway)*W,py=(wrap(y+snowTravel*depth+.003*wind*Math.sin(clock*1.6+x*20))*1.06-.03)*H;
+     const focus=z>.90?1:0;
+     const r=(1.15+6*z*z*z+focus*2.8)*clamp(H/850,.7,1.65);
+     c.globalAlpha=(.26+.60*z)*(.73+.27*d);
+     c.drawImage(snowSprites[focus],px-r,py-r,r*(1+.65*wind),r*(1+.13*Math.sin(x*55+clock)));
+   }
+   c.globalAlpha=1;
+ }
+ // Subtle windblown debris follows the racing surface in dry weather.
+ if(wind>.28 && rain+snow<.5){
+   c.fillStyle=rgba([170,151,112],.34*wind);
+   for(let i=0;i<Math.round(40*wind);i++){
+     const [x,y,z]=drops[i],px=wrap(x+windTravel*(.7+z))*W;
+     const py=(.50+.47*y)*H+Math.sin(clock*(1+z)+x*28)*(4+13*z)*wind;
+     c.save();c.translate(px,py);c.rotate(.26*Math.sin(clock*2+x*8));c.beginPath();
+     c.ellipse(0,0,1+2.9*z,.5+.75*z,0,0,2*Math.PI);c.fill();c.restore();
+   }
+ }
+ if(native&&!reportedFrame&&(!photo||photo.naturalWidth>0)){
+   document.title='桌面已绘制';reportedFrame=true;
+ }
+}
+function size(){let scale=Math.min(devicePixelRatio,1.5);W=innerWidth;H=innerHeight;canvas.width=W*scale;canvas.height=H*scale;c.setTransform(scale,0,0,scale,0,0)}
+onresize=size;size();requestAnimationFrame(render);
+window.wall={weatherOverride(v){
+ if(v==='live')manualWeather=null;
+ else if(Object.hasOwn(presets,v)&&!['日出','日落','黄昏','深夜'].includes(v))manualWeather=v;
+},forecast(v){data=v},picture:setPhoto,reset(){useBackground(track)},mountains(){useBackground(null)},preview:choose};
+</script></html>

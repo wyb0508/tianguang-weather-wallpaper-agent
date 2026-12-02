@@ -42,9 +42,16 @@ function liveState(t) {
   if(Number.isFinite(dir) && Number.isFinite(speed)) options.wind=-Math.sin(dir*Math.PI/180)*Math.min(2,Math.max(0,speed)/100);
   return {weather,options};
 }
+let manualWeather=null;
+function weatherOverride(value){
+ if(value==='live')manualWeather=null;
+ else if(Object.hasOwn(profiles,value) && !['日出','日落','黄昏','深夜'].includes(value))manualWeather=value;
+ else throw Error('未知手动天气');
+ return apply();
+}
 function apply() {
   const t=Date.now()/1000;
-  const {weather,options}=mode==='live'?liveState(t):{weather:mode,options:{}};
+  const {weather,options}=mode==='live' && !manualWeather?liveState(t):{weather:mode==='live'?manualWeather:mode,options:{}};
   const light=mode==='live'?localLight(t):weather;
   motion?.setWeather(weather,options);
   el('preset').value=mode;
@@ -53,7 +60,7 @@ function apply() {
   el('sky').style.opacity=Math.min(.9,(weather==='多云'?.55:weather.endsWith('雨')?.34:weather.endsWith('雪')?.28:0)*profiles[weather].gain);
   return {weather,wind:options.wind??profiles[weather].wind??0};
 }
-window.wall={preview(value){if(value!=='live' && !Object.hasOwn(profiles,value)) throw Error('未知天气'); mode=value;return apply();},
+window.wall={weatherOverride,preview(value){if(value!=='live' && !Object.hasOwn(profiles,value)) throw Error('未知天气'); mode=value;return apply();},
              forecast(value){forecast=value;return apply();}};
 el('preset').onchange=e=>wall.preview(e.target.value);
 el('regions').onclick=()=>{el('inspect').hidden=!el('inspect').hidden;el('regions').setAttribute('aria-pressed',String(!el('inspect').hidden));};
